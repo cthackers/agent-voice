@@ -43,6 +43,10 @@ partial module agentvoice {
 	@env("PATH")
 	internal const searchPath string
 
+	// $XDG_CONFIG_HOME, if set. Otherwise `~/.config` is used.
+	@env("XDG_CONFIG_HOME")
+	internal const configHome string
+
 	// $CLAUDE_CONFIG_DIR: Claude Code's settings folder, if not the home folder.
 	@env("CLAUDE_CONFIG_DIR")
 	internal const claudeConfigDir string

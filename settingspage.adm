@@ -189,7 +189,7 @@ partial module agentvoice {
 	def setAutostartFromWindow(on bool) {
 		setAutostart(on, commandLine) onerror (err error) {
 			settings.autostart = !on
-			report("Could not change starting at login: {err.message}", ready = status.ready)
+			report("Could not change starting at login: {err.message}", ready = status.ready, brief = "Could not change starting at login")
 			return
 		}
 		settings.autostart = on

@@ -2,10 +2,6 @@
 partial module agentvoice {
 	use std.os
 
-	// $XDG_CONFIG_HOME, if set. Otherwise `~/.config` is used.
-	@env("XDG_CONFIG_HOME")
-	internal const configHome string
-
 	// Returns the path of the autostart entry.
 	//
 	// Returns an error if the user has no home folder.

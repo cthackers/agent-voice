@@ -68,13 +68,13 @@ partial module agentvoice {
 			let path = os.join(folder, "voices", line.voice.voice + ".bin")
 			if !(os.exists(path) onerror recover false) {
 				writeBlend(folder, line.voice.recipe, line.voice.voice) onerror (err error) {
-					report("Could not blend a voice: {err.message}", ready = true)
+					report("Could not blend a voice: {err.message}", ready = true, brief = "Could not blend a voice")
 					return none
 				}
 			}
 			model.name = line.voice.voice
 			return model.speak(line.text) onerror (err error) {
-				report("Could not speak: {err.message}", ready = true)
+				report("Could not speak: {err.message}", ready = true, brief = "Could not speak")
 				return none
 			}
 		}
@@ -90,7 +90,7 @@ partial module agentvoice {
 				if speaker is Speaker {
 					speaker.volume(settings.volume / 100.0) onerror recover none
 					speaker.play(sound) onerror (err error) {
-						report("Could not play: {err.message}", ready = true)
+						report("Could not play: {err.message}", ready = true, brief = "Could not play")
 						speaker.close()
 						speaker = none
 						recover none
@@ -110,9 +110,9 @@ partial module agentvoice {
 					let percent = int(done * 100 / total)
 					return when percent == shown
 					shown = percent
-					report("Downloading the voice model: {percent}%")
+					report("Downloading the voice model: {percent}%", brief = "Downloading the voice model")
 				}) onerror (err error) {
-					report("Download failed, retrying in {retryAfter.seconds()} s: {err.message}")
+					report("Download failed, retrying in {retryAfter.seconds()} s: {err.message}", brief = "Download failed, retrying")
 					time.sleep(retryAfter)
 					continue
 				}
@@ -128,7 +128,7 @@ partial module agentvoice {
 		// Opens the speaker. Returns none, and reports the error, if there isn't one.
 		def openSpeaker() ?Speaker {
 			return devices.openSpeaker(sampleRate = speech.kokoroRate, channels = 1) onerror (err error) {
-				report("No speaker: {err.message}", ready = true)
+				report("No speaker: {err.message}", ready = true, brief = "No speaker")
 				return none
 			}
 		}

@@ -39,8 +39,10 @@ to install.
   Without a tray the app still works; start it with `--settings` so its window shows up.
 - About 330 MB of disk space for the model.
 
-I've only built and tested it on Linux (Fedora, KDE Plasma on Wayland). There's code for macOS
-and Windows (autostart, settings locations), but it hasn't been tried yet.
+It's developed and tested on Linux (Fedora, KDE Plasma on Wayland). It also builds for Windows,
+which hasn't been tested much yet. It doesn't build for macOS yet, because ADM's UI library can't
+open windows there; the macOS-specific code (autostart, settings locations) is ready for when it
+can.
 
 ## Building
 

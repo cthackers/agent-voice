@@ -14,6 +14,10 @@ partial module agentvoice {
 	// Set once the tray icon is showing.
 	let trayShown = false
 
+	// What the tray icon last showed: the mute state and `status.brief`.
+	let trayMuted = false
+	let trayStatus = ""
+
 	// Set once showing the tray icon has failed, so the error prints only once.
 	let trayMissing = false
 
@@ -84,7 +88,7 @@ partial module agentvoice {
 	// Builds the tray menu: status, Mute, Settings… and Quit.
 	def trayMenu() MenuEntry[] {
 		return [
-			MenuEntry{label: status.text, enabled: false},
+			MenuEntry{label: status.brief, enabled: false},
 			MenuEntry{separator: true},
 			MenuEntry{label: "Mute", checked: settings.muted, onSelect: toggleMute},
 			MenuEntry{label: "Settings…", onSelect: showSettings},
@@ -94,16 +98,20 @@ partial module agentvoice {
 	}
 
 	// Shows or updates the tray icon: the icon follows the mute setting and the
-	// menu shows the status. On a desktop without a tray, the app keeps running
-	// without one.
+	// menu shows the status. Does nothing when neither changed, because every
+	// update replaces the icon and some desktops keep the replaced ones. On a
+	// desktop without a tray, the app keeps running without one.
 	def refreshTray() {
 		return unless loopStarted
-		UI.showTray(settings.muted ?? (icons.muted, icons.speaking), "Agent Voice: {status.text}", trayMenu()) onerror (err error) {
+		return when trayShown && trayMuted == settings.muted && trayStatus == status.brief
+		UI.showTray(settings.muted ?? (icons.muted, icons.speaking), "Agent Voice: {status.brief}", trayMenu()) onerror (err error) {
 			println("agent-voice: no tray icon: {err.message}") unless trayMissing
 			trayMissing = true
 			return
 		}
 		trayShown = true
+		trayMuted = settings.muted
+		trayStatus = status.brief
 	}
 
 	// Toggles mute.

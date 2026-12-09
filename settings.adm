@@ -25,16 +25,23 @@ partial module agentvoice {
 	type Status {
 		text  string = "Starting"
 		ready bool
+		// The status as the tray shows it: `text` without details that change
+		// often, such as the download percentage. Each tray update replaces the
+		// icon, and some desktops (Cinnamon) keep every replaced one.
+		brief string = "Starting"
 	}
 
 	// Global status.
 	let status = new Status()
 
-	// Updates the status shown in the tray and the settings window.
-	def report(text string, ready bool = false) {
-		return when status.text == text && status.ready == ready
+	// Updates the status shown in the tray and the settings window. `brief` is
+	// the tray's shorter form of `text`; empty means the same as `text`.
+	def report(text string, ready bool = false, brief string = "") {
+		let short = brief == "" ?? (text, brief)
+		return when status.text == text && status.ready == ready && status.brief == short
 		status.text = text
 		status.ready = ready
+		status.brief = short
 		refreshTray()
 		UI.redraw() onerror recover none
 	}
