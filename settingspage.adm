@@ -1,0 +1,206 @@
+// The settings window.
+partial module agentvoice {
+	use (
+		std.ui::(CloseRequest, UI)
+		std.ui.components::(Button, Checkbox, Column, Divider, Heading, Row, ScrollView, Slider, Switch, Text)
+		std.ui.styles::(Box, Layout, fill)
+		std.units::(Extent)
+		std.math.geom::(Edges)
+	)
+
+	// MCP server URL, as clients should write it.
+	let endpoint = "http://127.0.0.1:47110/mcp"
+
+	// The command line the app was started with, for the autostart entry.
+	let commandLine string[] = []
+
+	// A coding tool found on this machine, as listed in the settings window.
+	@bindable
+	type ClientRow {
+		tool       CodingTool
+		// Whether the tool has the server registered, and whether at a different URL.
+		registered bool
+		elsewhere  bool
+		// Set while the server is being added or removed.
+		busy       bool
+
+		def new(tool CodingTool) {
+			self.tool = tool
+		}
+	}
+
+	// Result of adding or removing the server, posted back to the window loop.
+	// Setting page state from another task breaks std.ui's layout (children get
+	// placed twice), so changes go through the loop.
+	struct ClientChange {
+		row     ClientRow
+		on      bool
+		failure string
+	}
+
+	// The settings page: status, switches, volume, and the list of coding tools.
+	component SettingsPage {
+		type {
+			// Fill the window, so the scroll view gets the window's height and the
+			// content scrolls inside it instead of the page growing taller than the
+			// window.
+			def new() {
+				style.width = fill
+				style.height = fill
+			}
+
+			// Coding tools found, and the message from the last change.
+			@state
+			rows ClientRow[] = []
+			@state
+			note string = ""
+
+			def attached() {
+				scan()
+			}
+
+			// Finds the coding tools and checks which have the server. Runs on the
+			// window loop; it only reads a few small files.
+			def scan() {
+				let found ClientRow[]
+				let problems string[]
+				let tools = codingTools(endpoint) onerror (err error) {
+					note = "Could not look for coding tools: {err.message}"
+					return
+				}
+				for let (_, tool) in tools {
+					continue unless isInstalled(tool)
+					let row = new ClientRow(tool)
+					let url = registeredUrl(tool) onerror (err error) {
+						problems.push("{tool.title}: {err.message}")
+						recover none
+					}
+					if url is string {
+						row.registered = true
+						row.elsewhere = url != endpoint
+					}
+					found.push(row)
+				}
+				rows = found
+				note = problems.join("\n")
+			}
+
+			// Adds or removes the server for the row's tool to match its checkbox. On
+			// failure, the error is shown and the checkbox reverts.
+			def change(row ClientRow, on bool) {
+				return when row.busy
+				row.busy = true
+				shown()
+				async<tasks> apply(row, on)
+			}
+
+			// Runs the tool's command on its own task (it can take seconds) and posts
+			// the result to the window loop, since page state may only change there (see
+			// `finished`).
+			async def apply(row ClientRow, on bool) {
+				let done = on ?? (register(row.tool, endpoint), unregister(row.tool))
+				let failure = ""
+				failure = done.message when done is error
+				UI.post(ClientChange{row: row, on: on, failure: failure}) onerror recover none
+			}
+
+			// Shows the result of a change made by `apply`.
+			@on(UI.posted)
+			def finished(evt Event<any>) {
+				let change = evt.result
+				return unless change is ClientChange
+				let row = change.row
+				row.busy = false
+				if change.failure != "" {
+					row.registered = !change.on
+					note = "{row.tool.title}: {change.failure}"
+					shown()
+					return
+				}
+				row.registered = change.on
+				row.elsewhere = false
+				let restart = change.on ?? ("added; new sessions of it can speak", "removed")
+				note = "{row.tool.title}: Agent Voice {restart}."
+				shown()
+			}
+
+			// Makes the view pick up row changes. Rows are changed through references,
+			// but the view only watches `rows` itself.
+			def shown() {
+				rows = rows.clone()
+			}
+		}
+
+		style {
+			Box
+			Layout
+		}
+
+		view {
+			ScrollView() {
+			Column(gap = 14(px), style = {padding: new Edges<Extent>(20(px)), width: fill}) {
+				Heading(text = "Agent Voice", level = 2)
+				Text(text = status.text)
+				Divider()
+				Switch(on = settings.muted, label = "Mute agents", onChange = setMuted)
+				Text(text = "Volume: {int(settings.volume + 0.5)}%")
+				Row(gap = 12(px), style = {width: fill}) {
+					Slider(value = settings.volume, min = 0.0, max = 100.0, step = 5.0, style = {width: fill})
+					Button(label = "Test", onClick = testVoice, enabled = status.ready && !settings.muted)
+				}
+				Switch(on = settings.autostart, label = "Start automatically when I log in", onChange = setAutostartFromWindow)
+				Divider()
+				Text(text = "Coding tools that can talk through Agent Voice:")
+				for let row in rows {
+					Checkbox(
+						key           = row.tool.name,
+						checked       = row.registered,
+						indeterminate = row.elsewhere,
+						label         = row.elsewhere ?? ("{row.tool.title} (at another address)", row.tool.title),
+						enabled       = !row.busy,
+						onChange      = (on bool) => change(row, on),
+					)
+				} empty {
+					Text(text = "None found.")
+				}
+				// Always present, blank when empty: std.ui misplaces the earlier children
+				// when one appears or disappears in this column.
+				Text(text = note == "" ?? (" ", note), style = {height: 24(px)})
+				Button(label = "Look again", onClick = scan)
+				Text(text = "MCP server: {endpoint}")
+			}
+			}
+		}
+	}
+
+	// Voice for the Test button: Kokoro's af_heart, unblended.
+	let testVoiceOf = AgentVoice{
+		recipe: Recipe{accent: Accent.American, gender: Gender.Female, ingredients: [Ingredient{voice: "af_heart", weight: 1.0}]},
+		voice:  "af_heart",
+	}
+
+	// Speaks a test line at the current volume.
+	def testVoice() {
+		report("Too many lines are waiting to be said.", ready = status.ready) unless narrator.say(testVoiceOf, "Hello, I'm the Agent Voice.")
+	}
+
+	// Turns start-at-login on or off to match the switch. On failure, the error
+	// is shown and the switch reverts.
+	def setAutostartFromWindow(on bool) {
+		setAutostart(on, commandLine) onerror (err error) {
+			settings.autostart = !on
+			report("Could not change starting at login: {err.message}", ready = status.ready)
+			return
+		}
+		settings.autostart = on
+	}
+
+	// Closing the settings window only hides it. The app stays in the tray;
+	// Quit exits.
+	@on(UI.closeRequested)
+	def keepRunning(evt Event<CloseRequest>) {
+		let request = evt.result
+		request.cancel()
+		request.window.visible = false
+	}
+}

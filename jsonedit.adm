@@ -1,0 +1,475 @@
+// In-place edits of JSON settings files. Coding tools keep their MCP servers
+// in files people also edit by hand, some of them JSON with comments and
+// trailing commas (VS Code, Zed, opencode). Decoding and re-encoding would
+// drop the comments and reorder keys, so we splice text into the file and
+// leave every other byte alone.
+partial module agentvoice {
+	use std.data.encoding::(JSON)
+
+	// Kind of JSON value.
+	enum JsonKind {
+		Scalar,
+		Object,
+		Array,
+	}
+
+	// A parsed JSON value: its byte range and, for objects, its members.
+	type JsonNode {
+		kind    JsonKind
+		start   int
+		end     int
+		members JsonMember[] = []
+		// Member values, in the same order as `members`.
+		values  JsonNode[]   = []
+
+		def new(kind JsonKind, start int) {
+			self.kind = kind
+			self.start = start
+			self.end = start
+		}
+
+		// Returns the index of member `key` in `members`, or -1. If the key appears
+		// more than once, returns the last one, as JSON decoders do.
+		def indexOf(key string) int {
+			for let i = members.len() - 1; i >= 0; i-- {
+				return i when members[i].key == key
+			}
+			return -1
+		}
+
+		// Returns the value of member `key` (see `indexOf`), or none.
+		def member(key string) ?JsonNode {
+			let at = indexOf(key)
+			return at < 0 ?? (none, values[at])
+		}
+	}
+
+	// An object member: its decoded key and the offset where the key starts.
+	// The value is in the object's `values`.
+	struct JsonMember {
+		key      string
+		keyStart int
+	}
+
+	// A JSON object to write, member by member. Each value is either raw JSON
+	// text (`"http"`, `true`, `["*"]`) or a nested object.
+	struct JsonEntry {
+		key    string
+		text   string       = ""
+		object ?JsonEntry[] = none
+	}
+
+	// Parses JSON that may contain `//` and `/* */` comments and trailing
+	// commas, recording each value's byte range.
+	type JsonScanner {
+		src byte[]
+		pos int
+
+		def new(src byte[]) {
+			self.src = src
+		}
+
+		// Parses the whole document as a single value.
+		//
+		// Returns an error, with the line number, if the text isn't valid.
+		def document() !JsonNode {
+			try skip()
+			let root = try value()
+			try skip()
+			fail errorAt("unexpected text after the document") when pos < src.len()
+			return root
+		}
+
+		// Prefixes `message` with the current line number.
+		def errorAt(message string) string {
+			let line = 1
+			for let i = 0; i < pos && i < src.len(); i++ {
+				line++ when src[i] == byte('\n')
+			}
+			return "line {line}: {message}"
+		}
+
+		// Skips whitespace and comments.
+		//
+		// Returns an error on an unclosed block comment.
+		def skip() !none {
+			for pos < src.len() {
+				let c = src[pos]
+				if c := byte(' ') || byte('\t') || byte('\n') || byte('\r') {
+					pos++
+				} else if c == byte('/') && pos + 1 < src.len() && src[pos + 1] == byte('/') {
+					for pos < src.len() && src[pos] != byte('\n') {
+						pos++
+					}
+				} else if c == byte('/') && pos + 1 < src.len() && src[pos + 1] == byte('*') {
+					let close = indexOf(src, "*/", pos + 2)
+					fail errorAt("comment is not closed") when close < 0
+					pos = close + 2
+				} else {
+					return none
+				}
+			}
+			return none
+		}
+
+		// Parses the value at the current position.
+		//
+		// Returns an error if there's no value or it isn't closed.
+		def value() !JsonNode {
+			fail errorAt("a value is missing") when pos >= src.len()
+			let c = src[pos]
+			return try object() when c == byte('{')
+			return try array() when c == byte('[')
+			let node = new JsonNode(JsonKind.Scalar, pos)
+			if c == byte('"') {
+				try str()
+			} else {
+				for pos < src.len() && !(src[pos] := byte(',') || byte('}') || byte(']') || byte('/') || byte(' ') || byte('\t') || byte('\r') || byte('\n')) {
+					pos++
+				}
+				fail errorAt("a value is expected") when pos == node.start
+			}
+			node.end = pos
+			return node
+		}
+
+		// Skips the string that starts at the current quote.
+		//
+		// Returns an error if the line ends before the string does.
+		def str() !none {
+			for let i = pos + 1; i < src.len(); i++ {
+				let c = src[i]
+				if c == byte('\\') {
+					i++
+				} else if c == byte('"') {
+					pos = i + 1
+					return none
+				} else if c == byte('\n') {
+					break
+				}
+			}
+			fail errorAt("string is not closed")
+		}
+
+		// Parses the object that starts at the current brace.
+		//
+		// Returns an error if it isn't closed or a member is malformed.
+		def object() !JsonNode {
+			let node = new JsonNode(JsonKind.Object, pos)
+			pos++
+			for {
+				try skip()
+				fail errorAt("object is not closed") when pos >= src.len()
+				let c = src[pos]
+				if c == byte('}') {
+					pos++
+					node.end = pos
+					return node
+				}
+				if c == byte(',') {
+					pos++
+					continue
+				}
+				fail errorAt("a member name is expected") unless c == byte('"')
+				let keyStart = pos
+				try str()
+				let key = try decodeString(src[keyStart:pos])
+				try skip()
+				fail errorAt("':' is expected after \"{key}\"") unless pos < src.len() && src[pos] == byte(':')
+				pos++
+				try skip()
+				let member = try value()
+				node.members.push(JsonMember{key: key, keyStart: keyStart})
+				node.values.push(member)
+			}
+		}
+
+		// Parses the array that starts at the current bracket.
+		//
+		// Returns an error if it isn't closed or an element is malformed.
+		def array() !JsonNode {
+			let node = new JsonNode(JsonKind.Array, pos)
+			pos++
+			for {
+				try skip()
+				fail errorAt("array is not closed") when pos >= src.len()
+				let c = src[pos]
+				if c == byte(']') {
+					pos++
+					node.end = pos
+					return node
+				}
+				if c == byte(',') {
+					pos++
+					continue
+				}
+				let _ = try value()
+			}
+		}
+	}
+
+	// Decodes a JSON string literal (quotes included).
+	//
+	// Returns an error if it isn't a string literal.
+	def decodeString(literal byte[]) !string {
+		let parsed = try JSON.parse(string(literal))
+		fail "a string is expected" unless parsed is string
+		return parsed
+	}
+
+	// Returns the index of `needle` in `src` at or after `from`, or -1.
+	def indexOf(src byte[], needle string, from int) int {
+		let want = needle.bytes()
+		for let i = from; i + want.len() <= src.len(); i++ {
+			let found = true
+			for let j = 0; j < want.len() && found; j++ {
+				found = src[i + j] == want[j]
+			}
+			return i when found
+		}
+		return -1
+	}
+
+	// Returns the value at `path` (member names from the root), or none if a
+	// member along the way is missing or isn't an object. An empty document
+	// contains nothing.
+	//
+	// Returns an error if the document isn't valid JSON.
+	def lookupMember(src byte[], path string[]) !?JsonNode {
+		return none when string(src).trim(" \t\r\n").len() == 0
+		let node = try new JsonScanner(src).document()
+		for let (_, key) in path {
+			return none unless node.kind == JsonKind.Object
+			let member = node.member(key)
+			return none when member is none
+			node = member
+		}
+		return node
+	}
+
+	// Returns the string at `path`, or none if there's nothing there or it isn't
+	// a string.
+	//
+	// Returns an error if the document isn't valid JSON.
+	def stringAt(src byte[], path string[]) !?string {
+		let node = try lookupMember(src, path)
+		return none when node is none
+		return none unless node.kind == JsonKind.Scalar && src[node.start] == byte('"')
+		return decodeString(src[node.start:node.end]) onerror (err error) {
+			return none
+		}
+	}
+
+	// Sets the member at `path` to `entry`, creating missing parent objects.
+	// Everything outside that member is left as it was, and new text follows the
+	// file's indentation and line endings.
+	//
+	// Returns an error if the document isn't valid JSON, its root isn't an
+	// object, or something along the path isn't an object.
+	def setMember(src byte[], path string[], entry JsonEntry[]) !byte[] {
+		expects {
+			assert path.len() != 0 onerror fail "no member path given"
+		}
+		let newline = indexOf(src, "\r\n", 0) >= 0 ?? ("\r\n", "\n")
+		return (render(nested(path, 0, entry), "", "  ", newline) + newline).bytes() when string(src).trim(" \t\r\n").len() == 0
+		let root = try new JsonScanner(src).document()
+		fail "the document is not an object" unless root.kind == JsonKind.Object
+		let unit = "  "
+		if root.members.len() > 0 {
+			let (indent, alone) = lineIndent(src, root.members[0].keyStart)
+			unit = indent when alone && indent != ""
+		}
+		let obj = root
+		for let (i, key) in path {
+			let at = obj.indexOf(key)
+			return insertMember(src, obj, key, nested(path, i + 1, entry), unit, newline) when at < 0
+			let value = obj.values[at]
+			if i == path.len() - 1 {
+				let (indent, _) = lineIndent(src, obj.members[at].keyStart)
+				let oneLine = indexOf(src[obj.start:obj.end], "\n", 0) < 0
+				let text = render(entry, indent, oneLine ?? ("", unit), newline)
+				return splice(src, value.start, value.end, text)
+			}
+			fail "\"{path[0:i + 1].join(".")}\" is not an object" unless value.kind == JsonKind.Object
+			obj = value
+		}
+		fail "no member path given"
+	}
+
+	// Removes the member at `path`, along with its line and comma. Returns the
+	// document unchanged if there's no such member.
+	//
+	// Returns an error if the document isn't valid JSON.
+	def removeMember(src byte[], path string[]) !byte[] {
+		expects {
+			assert path.len() != 0 onerror fail "no member path given"
+		}
+		return src when string(src).trim(" \t\r\n").len() == 0
+		let obj = try new JsonScanner(src).document()
+		for let i = 0; i < path.len() - 1; i++ {
+			return src unless obj.kind == JsonKind.Object
+			let member = obj.member(path[i])
+			return src when member is none
+			obj = member
+		}
+		return src unless obj.kind == JsonKind.Object
+		let at = obj.indexOf(path[path.len() - 1])
+		return src when at < 0
+		let member = obj.members[at]
+		let value = obj.values[at]
+		let (_, alone) = lineIndent(src, member.keyStart)
+		let end = skipBlanks(src, value.end)
+		let ownComma = end < src.len() && src[end] == byte(',')
+		end++ when ownComma
+		if alone {
+			// Remove the member's whole line, including a line comment after it.
+			end = skipBlanks(src, end)
+			if end + 1 < src.len() && src[end] == byte('/') && src[end + 1] == byte('/') {
+				for end < src.len() && !(src[end] := byte('\r') || byte('\n')) {
+					end++
+				}
+			}
+			end++ when end < src.len() && src[end] == byte('\r')
+			end++ when end < src.len() && src[end] == byte('\n')
+			let out = splice(src, lineStart(src, member.keyStart), end, "")
+			return out when ownComma || at == 0
+			// It was the last member and had no comma, so also remove the comma after
+			// the previous member.
+			let comma = commaAfter(src, obj.values[at - 1].end, member.keyStart)
+			return comma < 0 ?? (out, splice(out, comma, comma + 1, ""))
+		}
+		// The member shares its line with others: remove it with the comma and
+		// blanks after it, or else with the comma before it.
+		return splice(src, member.keyStart, skipBlanks(src, end), "") when ownComma
+		if at > 0 {
+			let comma = commaAfter(src, obj.values[at - 1].end, member.keyStart)
+			return splice(src, comma, value.end, "") when comma >= 0
+		}
+		return splice(src, member.keyStart, value.end, "")
+	}
+
+	// Returns the offset past the spaces and tabs that start at `pos`.
+	def skipBlanks(src byte[], pos int) int {
+		let at = pos
+		for at < src.len() && (src[at] := byte(' ') || byte('\t')) {
+			at++
+		}
+		return at
+	}
+
+	// Returns the offset of a comma between `from` and `limit`, skipping
+	// whitespace and comments, or -1 if there isn't one.
+	def commaAfter(src byte[], from int, limit int) int {
+		let scanner = new JsonScanner(src)
+		scanner.pos = from
+		scanner.skip() onerror recover none
+		return scanner.pos < limit && src[scanner.pos] == byte(',') ?? (scanner.pos, -1)
+	}
+
+	// Wraps `entry` in nested objects named by `path[from:]`.
+	def nested(path string[], from int, entry JsonEntry[]) JsonEntry[] {
+		let value = entry
+		for let i = path.len() - 1; i >= from; i-- {
+			value = [JsonEntry{key: path[i], object: value}]
+		}
+		return value
+	}
+
+	// Appends `"key": entry` to the object `obj`.
+	//
+	// Never fails at the moment; the error return leaves room for a renderer
+	// that can.
+	def insertMember(src byte[], obj JsonNode, key string, entry JsonEntry[], unit string, newline string) !byte[] {
+		let name = quoted(key)
+		let (closeIndent, _) = lineIndent(src, obj.end - 1)
+		let multiline = indexOf(src[obj.start:obj.end], "\n", 0) >= 0
+		if obj.members.len() == 0 {
+			let indent = closeIndent + unit
+			let member = newline + indent + name + ": " + render(entry, indent, unit, newline)
+			let inside = string(src[obj.start + 1:obj.end - 1])
+			return splice(src, obj.start + 1, obj.end - 1, member + newline + closeIndent) when inside.trim(" \t\r\n").len() == 0
+			// The object holds only comments: put the member first, before them.
+			return splice(src, obj.start + 1, obj.start + 1, multiline ?? (member, member + newline + closeIndent))
+		}
+		let last = obj.members[obj.members.len() - 1]
+		let lastEnd = obj.values[obj.values.len() - 1].end
+		return splice(src, lastEnd, lastEnd, ", " + name + ": " + render(entry, "", "", "")) unless multiline
+		let (lastIndent, alone) = lineIndent(src, last.keyStart)
+		let indent = alone ?? (lastIndent, closeIndent + unit)
+		let member = newline + indent + name + ": " + render(entry, indent, unit, newline)
+		// Insert after the last member's line: past its trailing comma and any line
+		// comment, which belong to that member.
+		let pos = lastEnd
+		let hadComma = false
+		for pos < obj.end - 1 {
+			let c = src[pos]
+			if c := byte(' ') || byte('\t') {
+				pos++
+			} else if c == byte(',') && !hadComma {
+				hadComma = true
+				pos++
+			} else {
+				break
+			}
+		}
+		if pos + 1 < obj.end - 1 && src[pos] == byte('/') && src[pos + 1] == byte('/') {
+			for pos < obj.end - 1 && !(src[pos] := byte('\r') || byte('\n')) {
+				pos++
+			}
+		}
+		// If the file puts a comma after its last member, keep doing so.
+		return splice(src, pos, pos, member + ",") when hadComma
+		let out = splice(src, pos, pos, member)
+		return splice(out, lastEnd, lastEnd, ",")
+	}
+
+	// Returns the leading whitespace of the line containing `pos`, and whether
+	// only whitespace comes before `pos` on that line.
+	def lineIndent(src byte[], pos int) (string, bool) {
+		let first = lineStart(src, pos)
+		let end = first
+		for end < pos && (src[end] := byte(' ') || byte('\t')) {
+			end++
+		}
+		return (string(src[first:end]), end == pos)
+	}
+
+	// Returns the offset where the line containing `pos` starts.
+	def lineStart(src byte[], pos int) int {
+		let at = pos
+		for at > 0 && src[at - 1] != byte('\n') {
+			at--
+		}
+		return at
+	}
+
+	// Returns `src` with the bytes from `start` to `end` replaced by `text`.
+	def splice(src byte[], start int, end int, text string) byte[] {
+		let out byte[]
+		out.push(...src[0:start])
+		out.push(...text.bytes())
+		out.push(...src[end:])
+		return out
+	}
+
+	// Encodes text as a JSON string literal.
+	def quoted(text string) string {
+		return string(JSON.encode(text))
+	}
+
+	// Renders the object as JSON at `indent`, adding `unit` per nesting level.
+	// An empty `unit` gives one-line output.
+	def render(entry JsonEntry[], indent string, unit string, newline string) string {
+		return "\{\}" when entry.len() == 0
+		let parts string[]
+		let inner = indent + unit
+		for let (_, member) in entry {
+			let object = member.object
+			let value = member.text
+			value = render(object, inner, unit, newline) unless object is none
+			parts.push(quoted(member.key) + ": " + value)
+		}
+		return "\{" + parts.join(", ") + "\}" when unit == ""
+		return "\{" + newline + inner + parts.join("," + newline + inner) + newline + indent + "\}"
+	}
+}

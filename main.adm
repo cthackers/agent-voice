@@ -1,0 +1,63 @@
+// Agent Voice lets coding agents talk to you, each in its own voice. It sits in
+// the system tray, serves its MCP tools over HTTP on localhost, and downloads
+// and loads the Kokoro model in the background.
+application AgentVoice {
+	use (
+		agentvoice
+		agentvoice::(SettingsPage)
+		std.cli::(flag)
+		std.os
+		std.services::(Application)
+		std.ui::(UI, UIConfig)
+		std.ui.renderer::WindowConfig
+	)
+
+	// Port for the MCP server (localhost only).
+	@flag
+	let port int = 47110
+
+	// Folder holding the Kokoro model. Defaults to `models/kokoro` in the app's
+	// data folder.
+	@flag
+	let models string = ""
+
+	// Show the settings window on startup. Useful when the desktop has no tray.
+	@flag
+	let settings bool = false
+
+	// Entry point. Returns 1 if the MCP server can't listen (usually because
+	// another copy is already running).
+	//
+	// Returns an error if there's no user data folder or the window system
+	// can't start.
+	async def new(args string[]) !int {
+		let folder = models != "" ?? (models, os.join(try os.appHome(), "models", "kokoro"))
+		agentvoice.endpoint = "http://127.0.0.1:{port}/mcp"
+		let command = [Application.executablePath()]
+		for let i = 1; i < args.len(); i++ {
+			command.push(args[i])
+		}
+		agentvoice.commandLine = command
+		let server = try agentvoice.toolServer(Application.version())
+
+		try UI.config(UIConfig{rendererName: "opengl"})
+		try await UI.start()
+		let config = new WindowConfig("Agent Voice", 560, 680)
+		config.name = agentvoice.settingsWindow
+		agentvoice.drawIcons()
+		config.icon = agentvoice.icons.speaking
+		agentvoice.settingsAtStart = settings
+		try agentvoice.startTray()
+
+		let serving = async agentvoice.serveTools(server, port)
+		let speaking = async agentvoice.narrator.start(folder)
+		// UI.run opens the window and runs the event loop on this task. SDL only
+		// delivers events to windows created on the loop's thread.
+		try await UI.run(SettingsPage(), config)
+		agentvoice.narrator.close()
+		agentvoice.stopServing(server)
+		await serving
+		await speaking
+		return agentvoice.exitCode
+	}
+}

@@ -1,0 +1,41 @@
+// User settings (saved between runs) and the app's current status.
+partial module agentvoice {
+	use std.ui::(UI)
+
+	// User settings. The settings window binds its controls to these.
+	@bindable
+	type Settings {
+		// Speech volume, 0 to 100.
+		@persist("settings.volume")
+		volume float = 80.0
+		// When set, agents are silenced and their lines are dropped.
+		@persist("settings.muted")
+		muted bool = false
+		// Start the app at login.
+		@persist("settings.autostart")
+		autostart bool = false
+	}
+
+	// Global settings.
+	let settings = new Settings()
+
+	// What the app is doing right now: downloading, loading, ready, or an error.
+	// Shown in the tray menu and the settings window.
+	@bindable
+	type Status {
+		text  string = "Starting"
+		ready bool
+	}
+
+	// Global status.
+	let status = new Status()
+
+	// Updates the status shown in the tray and the settings window.
+	def report(text string, ready bool = false) {
+		return when status.text == text && status.ready == ready
+		status.text = text
+		status.ready = ready
+		refreshTray()
+		UI.redraw() onerror recover none
+	}
+}

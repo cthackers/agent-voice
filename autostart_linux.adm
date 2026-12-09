@@ -1,0 +1,55 @@
+// Start at login on Linux, using an XDG autostart entry.
+partial module agentvoice {
+	use std.os
+
+	// $XDG_CONFIG_HOME, if set. Otherwise `~/.config` is used.
+	@env("XDG_CONFIG_HOME")
+	internal const configHome string
+
+	// Returns the path of the autostart entry.
+	//
+	// Returns an error if the user has no home folder.
+	def autostartPath() !string {
+		let base = configHome != "" ?? (configHome, os.join(try os.homeDir(), ".config"))
+		return os.join(base, "autostart", "agent-voice.desktop")
+	}
+
+	// Adds or removes the autostart entry that runs `command` (the program and
+	// its arguments) at login.
+	//
+	// Returns an error if the entry can't be written or removed.
+	def setAutostart(on bool, command string[]) !none {
+		let path = try autostartPath()
+		if !on {
+			try os.remove(path) when try os.exists(path)
+			return none
+		}
+		let words string[]
+		for let (_, word) in command {
+			words.push(desktopQuoted(word))
+		}
+		let entry = "[Desktop Entry]\nType=Application\nName=Agent Voice\nComment=Gives Claude Code agents a voice\nExec={words.join(" ")}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+		try os.mkdir(os.dir(path), parents = true)
+		return os.writeFile(path, entry.bytes())
+	}
+
+	// Quotes one argument for an `Exec` line, following the Desktop Entry spec:
+	// wrap it in double quotes, escape `"`, `` ` `` and `$` with a backslash, write
+	// a backslash as four, and double `%` so it isn't read as a field code. The
+	// backslashes double because the file's string escapes are applied first.
+	def desktopQuoted(word string) string {
+		let out = "\""
+		for let (_, c) in word {
+			if c == '\\' {
+				out += "\\\\\\\\"
+			} else if c := '"' || '`' || '$' {
+				out += "\\\\" + string(c)
+			} else if c == '%' {
+				out += "%%"
+			} else {
+				out += string(c)
+			}
+		}
+		return out + "\""
+	}
+}

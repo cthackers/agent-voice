@@ -1,0 +1,102 @@
+// MCP tools that let agents talk to the user.
+partial module agentvoice {
+	use (
+		std.net.http
+		std.proto.mcp
+	)
+
+	// Instructions the server gives the model.
+	const serverInstructions = "Agent Voice lets you talk to the user out loud, each agent in a voice of its own. As soon as you have picked your name for the session, call `introduce` once with that name and its gender. Then call `speak` with your name when you finish a task, and when you need the user: a question, a decision, a permission, or a failure you cannot get past. Say one or two short sentences, as you would to a colleague: what you did or what you need. No code, paths, lists or numbers the user has to read. Do not speak for every step."
+
+	// Gives you your own voice. Call this once per session, as soon as you've
+	// picked your name, before calling `speak`. The same name gets the same voice
+	// in later sessions. Fails if the name has no letters or digits.
+	// @param name the name you picked for this session
+	// @param gender the gender of that name; your voice will match it
+	@mcp.tool(idempotent = true, openWorld = false)
+	def introduce(name string, gender Gender) !string {
+		let (agent, fresh) = try cast.introduce(name, gender)
+		let blend = describe(agent.recipe)
+		let pronoun = agent.recipe.gender == Gender.Female ?? ("she", "he")
+		return fresh ?? ("{name} has a new voice: {blend}.", "{name} keeps the voice {pronoun} had before: {blend}.")
+	}
+
+	// Speaks `text` to the user in your voice. Returns right away while the
+	// speech plays. Use it when you finish a task or need the user's attention,
+	// in one or two short sentences. Fails if you haven't introduced yourself,
+	// the text is empty, or too many lines are already waiting.
+	// @param name the name you introduced yourself with
+	// @param text what to say, as plain sentences: no code, markup or paths
+	@mcp.tool(openWorld = false)
+	def speak(name string, text string) !string {
+		let agent = cast.voiceOfAgent(name)
+		fail "{name} has no voice yet: call introduce first." when agent is none
+		let words = text.trim(" \t\r\n")
+		fail "There is nothing to say." when words.len() == 0
+		return "Muted by the user: not said." when settings.muted
+		fail "Too many lines are waiting to be said; try again later." unless narrator.say(agent, words)
+		return "Speaking." when status.ready
+		return "Queued: {status.text.lower()}."
+	}
+
+	// Creates the MCP server with this module's tools.
+	//
+	// Returns an error if the tools can't be registered.
+	def toolServer(version string) !mcp.Server {
+		let server = new mcp.Server("agent-voice", version)
+		server.instructions = serverInstructions
+		try server.discover()
+		return server
+	}
+
+	// Process exit code; set to 1 if the MCP server can't run.
+	let exitCode = 0
+
+	// The HTTP server, while it's running.
+	let web ?http.Server = none
+
+	// Serves the tools at `http://127.0.0.1:<port>/mcp` until `stopServing` is
+	// called. If the port can't be bound (usually because another copy is
+	// running), prints an error and quits.
+	async def serveTools(server mcp.Server, port int) {
+		let routes = new http.ServeMux()
+		routes.handle("/mcp", loopbackOnly(server.handler(), port)) onerror (err error) {
+			report("Cannot serve MCP: {err.message}")
+			return
+		}
+		let listening = new http.Server("127.0.0.1:{port}", routes)
+		web = listening
+		listening.listenAndServe() onerror (err error) {
+			println("agent-voice: cannot serve MCP on 127.0.0.1:{port}: {err.message}")
+			exitCode = 1
+			await quit()
+			recover none
+		}
+	}
+
+	// Wraps `h` so it only answers requests whose Host header is 127.0.0.1 or
+	// localhost; everything else gets a 403. The MCP handler accepts a browser
+	// Origin that matches the Host, and DNS rebinding gets around that: a page on
+	// a domain that resolves to 127.0.0.1 sends that domain in both headers. Its
+	// Host is never 127.0.0.1 or localhost, though.
+	def loopbackOnly(h http.Handler, port int) http.Handler {
+		return new http.HandlerFunc(def (ctx http.Context) !none {
+			return try ctx.error(403, "Host not allowed") unless loopbackHost(ctx.request.host, port)
+			return h.serve(ctx)
+		})
+	}
+
+	// Reports whether a Host header points at this server on localhost.
+	def loopbackHost(host string, port int) bool {
+		return host.lower() := "127.0.0.1:{port}" || "localhost:{port}"
+	}
+
+	// Closes the MCP sessions and stops the HTTP server, so `serveTools` returns.
+	def stopServing(server mcp.Server) {
+		server.close()
+		let listening = web
+		if listening is http.Server {
+			listening.close() onerror recover none
+		}
+	}
+}

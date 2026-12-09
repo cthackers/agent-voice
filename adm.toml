@@ -1,0 +1,6 @@
+# adm.toml of AgentVoice, made by `adm new`.
+#
+# Signing and publishing need a publisher key: `adm app init --publisher <name>`
+# writes the [publisher] table from a stored key, or makes one.
+
+schema = 1

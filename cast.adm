@@ -1,0 +1,94 @@
+// Agents that have introduced themselves, and their voices.
+partial module agentvoice {
+	use std.crypto.hash::(SHA256)
+
+	// An agent's voice: its blend, and the voice name its style table is saved
+	// under.
+	struct AgentVoice {
+		recipe Recipe
+		voice  string
+	}
+
+	// Agents and their blends, saved so a name keeps the same voice across
+	// sessions. Names are matched ignoring case and surrounding whitespace.
+	type Cast {
+		@persist("agents")
+		internal known map<string, Recipe> = new map<string, Recipe>()
+
+		// Returns the voice for `name` and whether it's new. A known name keeps its
+		// voice; a new name, or a known one asking for the other gender, gets a new
+		// blend. Returns an error if the name has no letters or digits.
+		atomic def introduce(name string, gender Gender) !(AgentVoice, bool) {
+			let key = keyOf(name)
+			fail "agentvoice: a name needs a letter or a digit" when slugOf(key) == ""
+			let had = known.get(key)
+			if had is Recipe {
+				return (voiceOf(key, had), false) when had.gender == gender
+			}
+			let others Recipe[]
+			for let (other, recipe) in known {
+				others.push(recipe) when other != key
+			}
+			let recipe = drawRecipe(gender, others)
+			let next = known.clone()
+			next.set(key, recipe)
+			known = next
+			return (voiceOf(key, recipe), true)
+		}
+
+		// Returns the voice of `name`, or none if it never introduced itself.
+		atomic def voiceOfAgent(name string) ?AgentVoice {
+			let key = keyOf(name)
+			let recipe = known.get(key)
+			return none when recipe is none
+			return voiceOf(key, recipe)
+		}
+
+		// Returns the voice names of all known agents.
+		atomic def voiceNames() string[] {
+			let names string[]
+			for let (key, recipe) in known {
+				names.push(voiceOf(key, recipe).voice)
+			}
+			return names
+		}
+	}
+
+	// Global cast.
+	let cast = new Cast()
+
+	// Normalizes a name for matching.
+	def keyOf(name string) string {
+		return name.trim(" \t\r\n").lower()
+	}
+
+	// Reduces a name to lowercase letters and digits joined by `-`, with no `-`
+	// at either end: `Mary Ann` becomes `mary-ann`.
+	def slugOf(name string) string {
+		let out = ""
+		let dash = false
+		for let (_, c) in name.lower() {
+			if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+				out += "-" when dash && out.len() > 0
+				out += string(c)
+				dash = false
+			} else {
+				dash = true
+			}
+		}
+		return out
+	}
+
+	// Returns the voice for agent `key` with blend `recipe`. The name starts
+	// with the accent and gender letters, like Kokoro's own voices, and ends with
+	// a hash of the blend, so a voice file with that name always holds that
+	// blend: `af_agent_mary-ann_1c9e04d2`.
+	def voiceOf(key string, recipe Recipe) AgentVoice {
+		let parts string[]
+		for let (_, part) in recipe.ingredients {
+			parts.push("{part.voice}={part.weight}")
+		}
+		let digest = new SHA256().hash(parts.join(",").bytes()).hex().lower()
+		return AgentVoice{recipe: recipe, voice: "{prefixOf(recipe.accent, recipe.gender)}_agent_{slugOf(key)}_{digest[0:8]}"}
+	}
+}

@@ -1,0 +1,233 @@
+// Agent voices, made by blending the model's built-in voices: picking the
+// voices and weights, and mixing their style tables.
+partial module agentvoice {
+	use (
+		std.os
+		std.simd
+		std.crypto
+	)
+
+	// English accent of a voice; the first letter of a Kokoro voice name.
+	enum Accent {
+		American,
+		British,
+	}
+
+	// Gender of a voice; the second letter of a Kokoro voice name.
+	enum Gender {
+		Female,
+		Male,
+	}
+
+	// A built-in voice and its weight in a blend.
+	struct Ingredient {
+		voice  string
+		weight float
+	}
+
+	// A blended voice: voices of one accent and gender, weights summing to 1.
+	struct Recipe {
+		accent      Accent
+		gender      Gender
+		ingredients Ingredient[]
+	}
+
+	// Values per style table row. A table has one row per phoneme string
+	// length.
+	const styleWidth = 256
+
+	// Minimum distance between two blends of the same accent and gender (the
+	// sum of their per-voice weight differences).
+	const minDistance = 0.3
+
+	// Maximum number of draws `drawRecipe` tries when looking for a blend far
+	// enough from the others.
+	const drawAttempts = 64
+
+	// Returns the two-letter prefix Kokoro uses for an accent and gender, e.g.
+	// `af` for American female.
+	def prefixOf(accent Accent, gender Gender) string {
+		let a = accent == Accent.American ?? ("a", "b")
+		let g = gender == Gender.Female ?? ("f", "m")
+		return a + g
+	}
+
+	// Returns the voices in `englishVoices` with the given accent and gender.
+	def poolOf(accent Accent, gender Gender) string[] {
+		let prefix = prefixOf(accent, gender) + "_"
+		let pool string[]
+		for let (_, voice) in englishVoices() {
+			pool.push(voice.name) when voice.name.startsWith(prefix)
+		}
+		return pool
+	}
+
+	// Picks a new blend for an agent of `gender`: a random accent, then 2 or 3
+	// voices of that accent and gender with random weights. Tries up to
+	// `drawAttempts` times to land at least `minDistance` from every blend in
+	// `others`; if no draw does, keeps the one farthest from its nearest
+	// neighbour.
+	def drawRecipe(gender Gender, others Recipe[]) Recipe {
+		let best = drawBlend(randomAccent(), gender)
+		let bestGap = nearest(best, others)
+		for let attempt = 1; attempt < drawAttempts && bestGap < minDistance; attempt++ {
+			let drawn = drawBlend(randomAccent(), gender)
+			let gap = nearest(drawn, others)
+			if gap > bestGap {
+				best = drawn
+				bestGap = gap
+			}
+		}
+		return best
+	}
+
+	// Picks American or British with equal odds.
+	def randomAccent() Accent {
+		return crypto.randRange<int>(0, 2) == 0 ?? (Accent.American, Accent.British)
+	}
+
+	// Picks 2 or 3 distinct voices from the pool, each with a raw weight between
+	// 0.2 and 1, then scales the weights to sum to 1.
+	def drawBlend(accent Accent, gender Gender) Recipe {
+		let pool = poolOf(accent, gender)
+		let count = crypto.randRange<int>(2, 4).clamp(1, pool.len())
+		let ingredients Ingredient[]
+		let sum = 0.0
+		for ingredients.len() < count {
+			let voice = pool[crypto.randRange<int>(0, pool.len())]
+			let taken = false
+			for let (_, part) in ingredients {
+				taken = true when part.voice == voice
+			}
+			continue when taken
+			let weight = 0.2 + 0.8 * crypto.randOf<float>()
+			ingredients.push(Ingredient{voice: voice, weight: weight})
+			sum += weight
+		}
+		for let (_, part) in ingredients {
+			part.weight = part.weight / sum
+		}
+		ingredients.sort((a Ingredient, b Ingredient) => a.weight > b.weight)
+		return Recipe{accent: accent, gender: gender, ingredients: ingredients}
+	}
+
+	// Returns the distance from `recipe` to the closest blend in `others`, or 2
+	// (the maximum) if none shares its accent and gender.
+	def nearest(recipe Recipe, others Recipe[]) float {
+		let gap = 2.0
+		for let (_, other) in others {
+			let d = distance(recipe, other)
+			gap = d when d < gap
+		}
+		return gap
+	}
+
+	// Returns how different two blends are: the sum of weight differences over
+	// all voices, from 0 (identical) to 2 (no voice in common). Blends with a
+	// different accent or gender are 2 apart.
+	def distance(a Recipe, b Recipe) float {
+		return 2.0 when a.accent != b.accent || a.gender != b.gender
+		let total = 0.0
+		for let (_, part) in a.ingredients {
+			total += (part.weight - shareOf(b, part.voice)).abs()
+		}
+		for let (_, part) in b.ingredients {
+			total += part.weight when shareOf(a, part.voice) == 0.0
+		}
+		return total
+	}
+
+	// Returns the weight of `voice` in the blend, or 0 if it isn't used.
+	def shareOf(recipe Recipe, voice string) float {
+		for let (_, part) in recipe.ingredients {
+			return part.weight when part.voice == voice
+		}
+		return 0.0
+	}
+
+	// Formats a blend for display: `American female: 62% af_bella, 38% af_nicole`.
+	def describe(recipe Recipe) string {
+		let parts string[]
+		for let (_, part) in recipe.ingredients {
+			parts.push("{int(part.weight * 100.0 + 0.5)}% {part.voice}")
+		}
+		return "{recipe.accent} {recipe.gender.name.lower()}: {parts.join(", ")}"
+	}
+
+	// Sums the tables, each scaled by its weight, over the rows all tables have,
+	// eight values at a time.
+	def mixStyles(tables float32[][], weights float32[]) float32[] {
+		let n = tables.len() > 0 ?? (tables[0].len(), 0)
+		for let (_, table) in tables {
+			n = table.len() when table.len() < n
+		}
+		n -= n % styleWidth
+		let out float32[]
+		out.len(n)
+		for let (k, table) in tables {
+			let weight = weights[k]
+			let w = simd.splat8<float32>(weight)
+			let i = 0
+			for i + 8 <= n {
+				simd.store8(out, i, simd.load8<float32>(out, i) + simd.load8<float32>(table, i) * w)
+				i += 8
+			}
+			for i < n {
+				out[i] += table[i] * weight
+				i++
+			}
+		}
+		return out
+	}
+
+	// Reads the style table from a Kokoro voice file (little-endian float32).
+	//
+	// Returns an error if the file can't be read or isn't a whole number of rows.
+	def readStyle(path string) !float32[] {
+		let data = try os.readFile(path)
+		fail "agentvoice: {path} is not a voice file" unless data.len() > 0 && data.len() % (4 * styleWidth) == 0
+		let values float32[]
+		values.len(data.len() / 4)
+		for let i = 0; i < values.len(); i++ {
+			let a = 4 * i
+			values[i] = __bitcast_f32_from_u32(uint32(data[a]) | (uint32(data[a + 1]) << 8) | (uint32(data[a + 2]) << 16) | (uint32(data[a + 3]) << 24))
+		}
+		return values
+	}
+
+	// Writes a style table as a Kokoro voice file. It writes a temporary file
+	// and renames it, so the old file is replaced in one step.
+	//
+	// Returns an error if the file can't be written.
+	def writeStyle(path string, table float32[]) !none {
+		let data byte[]
+		data.len(4 * table.len())
+		for let (i, value) in table {
+			let bits = __bitcast_u32_from_f32(value)
+			let a = 4 * i
+			data[a] = byte(bits & 0xFF)
+			data[a + 1] = byte((bits >> 8) & 0xFF)
+			data[a + 2] = byte((bits >> 16) & 0xFF)
+			data[a + 3] = byte(bits >> 24)
+		}
+		let part = path + ".part"
+		try os.writeFile(part, data)
+		try os.rename(part, path)
+		return none
+	}
+
+	// Mixes the blend's voice files and saves the result as voice `name` in
+	// `folder` (`voices/<name>.bin`).
+	//
+	// Returns an error if a source voice can't be read or the result can't be
+	// written.
+	def writeBlend(folder string, recipe Recipe, name string) !none {
+		let tables float32[][]
+		let weights float32[]
+		for let (_, part) in recipe.ingredients {
+			tables.push(try readStyle(os.join(folder, "voices", part.voice + ".bin")))
+			weights.push(float32(part.weight))
+		}
+		return writeStyle(os.join(folder, "voices", name + ".bin"), mixStyles(tables, weights))
+	}
+}

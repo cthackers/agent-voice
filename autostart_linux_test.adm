@@ -1,0 +1,14 @@
+partial module agentvoice {
+	use std.testing
+
+	check "Autostart" {
+		@test()
+		def TestDesktopQuoting() {
+			assert desktopQuoted("/usr/bin/agent voice") == `"/usr/bin/agent voice"`
+			assert desktopQuoted(`a"b`) == `"a\\"b"`
+			assert desktopQuoted("$HOME`x`") == `"\\$HOME\\` + "`x\\\\`" + `"`
+			assert desktopQuoted(`c:\d`) == `"c:\\\\d"`
+			assert desktopQuoted("50%") == `"50%%"`
+		}
+	}
+}

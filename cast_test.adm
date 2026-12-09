@@ -1,0 +1,26 @@
+partial module agentvoice {
+	use std.testing
+
+	check "Cast" {
+		@test()
+		def TestKeysAndSlugs() {
+			assert keyOf("  Mary Ann\n") == "mary ann"
+			assert slugOf("Mary Ann") == "mary-ann"
+			assert slugOf("--R2-D2!--") == "r2-d2"
+			assert slugOf("Zoë") == "zo"
+			assert slugOf("***") == ""
+		}
+
+		@test()
+		def TestVoiceNames() {
+			let recipe = Recipe{accent: Accent.British, gender: Gender.Male, ingredients: [Ingredient{voice: "bm_george", weight: 0.7}, Ingredient{voice: "bm_lewis", weight: 0.3}]}
+			let voice = voiceOf("tom", recipe)
+			assert voice.voice.startsWith("bm_agent_tom_")
+			assert voice.voice.len() == "bm_agent_tom_".len() + 8
+			assert voice.voice == voice.voice.lower()
+			assert voiceOf("tom", recipe).voice == voice.voice
+			let other = Recipe{accent: Accent.British, gender: Gender.Male, ingredients: [Ingredient{voice: "bm_george", weight: 0.6}, Ingredient{voice: "bm_lewis", weight: 0.4}]}
+			assert voiceOf("tom", other).voice != voice.voice
+		}
+	}
+}

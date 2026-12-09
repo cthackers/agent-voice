@@ -1,0 +1,8 @@
+# ADM build artifacts
+dist/
+
+# Editor / OS
+.DS_Store
+.adm-ide/local/
+/AgentVoice
+/AgentVoice.exe

@@ -1,0 +1,35 @@
+// Start at login on macOS, using a per-user launch agent.
+partial module agentvoice {
+	use std.os
+
+	// Returns the path of the launch agent's plist.
+	//
+	// Returns an error if the user has no home folder.
+	def autostartPath() !string {
+		return os.join(try os.homeDir(), "Library", "LaunchAgents", "dev.adm.agent-voice.plist")
+	}
+
+	// Adds or removes the launch agent that runs `command` (the program and its
+	// arguments) at login.
+	//
+	// Returns an error if the plist can't be written or removed.
+	def setAutostart(on bool, command string[]) !none {
+		let path = try autostartPath()
+		if !on {
+			try os.remove(path) when try os.exists(path)
+			return none
+		}
+		let arguments = ""
+		for let (_, word) in command {
+			arguments += "\t\t<string>{xmlEscaped(word)}</string>\n"
+		}
+		let plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>dev.adm.agent-voice</string>\n\t<key>ProgramArguments</key>\n\t<array>\n{arguments}\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n</dict>\n</plist>\n"
+		try os.mkdir(os.dir(path), parents = true)
+		return os.writeFile(path, plist.bytes())
+	}
+
+	// Escapes `&`, `<` and `>` for XML.
+	def xmlEscaped(text string) string {
+		return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+	}
+}

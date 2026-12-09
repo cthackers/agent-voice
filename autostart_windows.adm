@@ -1,0 +1,24 @@
+// Start at login on Windows, using a value under the user's `Run` key.
+partial module agentvoice {
+	use std.os
+
+	// Registry key whose values Windows runs at login.
+	const runKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+
+	// Adds or removes the `Run` value that starts `command` (the program and its
+	// arguments) at login, using `reg.exe`.
+	//
+	// Returns an error if `reg.exe` can't run or fails.
+	def setAutostart(on bool, command string[]) !none {
+		let words string[]
+		for let (_, word) in command {
+			words.push("\"" + word + "\"")
+		}
+		// reg.exe treats `\"` as a literal quote inside a quoted argument.
+		let line = on ?? ("reg add \"{runKey}\" /v AgentVoice /t REG_SZ /f /d \"{words.join(" ").replace("\"", "\\\"")}\"", "reg delete \"{runKey}\" /v AgentVoice /f")
+		let ran = try os.run(line)
+		// Deleting a value that doesn't exist exits with 1. Fine: it's gone either way.
+		fail "agentvoice: {line} exited with {ran.code}: {ran.output}" when ran.code != 0 && on
+		return none
+	}
+}

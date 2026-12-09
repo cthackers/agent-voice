@@ -1,0 +1,273 @@
+// Coding tools the MCP server can be added to: detecting them, and adding or
+// removing the server in their user-level settings.
+partial module agentvoice {
+	use (
+		std.os
+		std.data.encoding::(TOML, TOMLTable)
+	)
+
+	// Name the server is registered under in every tool.
+	const serverName = "agent-voice"
+
+	// How a tool's MCP settings are changed.
+	enum Registration {
+		// Through `claude mcp`. Running Claude Code sessions rewrite
+		// `~/.claude.json` and the CLI locks it, so we only ever read that file.
+		Claude,
+		// Through `codex mcp`, which edits `config.toml` in place.
+		Codex,
+		// By editing one object in a JSON settings file, keeping comments.
+		JsonFile,
+	}
+
+	// A coding tool the server can be added to.
+	struct CodingTool {
+		// Short id, and the product name shown to the user.
+		name         string
+		title        string
+		// Executables to look for on PATH. The tool also counts as installed if
+		// `folder` exists.
+		programs     string[]
+		folder       string
+		registration Registration
+		// Settings file holding the user-level MCP servers.
+		settings     string
+		// Member names leading to the server's entry in that file.
+		path         string[]
+		// The entry's members, and which one holds the URL.
+		entry        JsonEntry[]
+		urlKey       string
+	}
+
+	// $PATH.
+	@env("PATH")
+	internal const searchPath string
+
+	// $CLAUDE_CONFIG_DIR: Claude Code's settings folder, if not the home folder.
+	@env("CLAUDE_CONFIG_DIR")
+	internal const claudeConfigDir string
+	// $CODEX_HOME: Codex's settings folder, if not `~/.codex`.
+	@env("CODEX_HOME")
+	internal const codexHome string
+	// $COPILOT_HOME: GitHub Copilot's settings folder, if not `~/.copilot`.
+	@env("COPILOT_HOME")
+	internal const copilotHome string
+	// $GEMINI_CLI_HOME: the folder containing `.gemini`, if not the home folder.
+	@env("GEMINI_CLI_HOME")
+	internal const geminiHome string
+	// %APPDATA% on Windows.
+	@env("APPDATA")
+	internal const appDataDir string
+
+	// Returns the supported tools in display order, set up for the server at
+	// `url`.
+	//
+	// Returns an error if the user has no home folder.
+	def codingTools(url string) !CodingTool[] {
+		let home = try os.homeDir()
+		let config = configHome != "" ?? (configHome, os.join(home, ".config"))
+		let appData = appDataDir != "" ?? (appDataDir, os.join(home, "AppData", "Roaming"))
+		let quotedUrl = quoted(url)
+		let opencodeDir = os.join(config, "opencode")
+		let opencode = os.join(opencodeDir, "opencode.jsonc")
+		opencode = os.join(opencodeDir, "opencode.json") unless os.exists(opencode) onerror recover false
+		let claudeHome = claudeConfigDir != "" ?? (claudeConfigDir, os.join(home, ".claude"))
+		let codexFolder = codexHome != "" ?? (codexHome, os.join(home, ".codex"))
+		let devin = __os__ == "windows" ?? (os.join(appData, "devin"), os.join(config, "devin"))
+		let zed = __os__ == "windows" ?? (os.join(appData, "Zed", "settings.json"), os.join(config, "zed", "settings.json"))
+		let tools = [
+			CodingTool{
+				name:   "claude", title: "Claude Code", programs: ["claude"], registration: Registration.Claude,
+				folder: claudeHome, settings: os.join(claudeConfigDir != "" ?? (claudeConfigDir, home), ".claude.json"),
+				path:   ["mcpServers", serverName], urlKey: "url",
+			},
+			CodingTool{
+				name:   "codex", title: "Codex", programs: ["codex"], registration: Registration.Codex,
+				folder: codexFolder, settings: os.join(codexFolder, "config.toml"),
+				path:   ["mcp_servers", serverName], urlKey: "url",
+			},
+			CodingTool{
+				// VS Code's Copilot agent reads this file too.
+				name:     "copilot", title: "GitHub Copilot (CLI and VS Code)", programs: ["copilot", "code"], registration: Registration.JsonFile,
+				settings: os.join(copilotHome != "" ?? (copilotHome, os.join(home, ".copilot")), "mcp-config.json"),
+				path:     ["mcpServers", serverName], urlKey: "url",
+				entry:    [JsonEntry{key: "type", text: `"http"`}, JsonEntry{key: "url", text: quotedUrl}, JsonEntry{key: "tools", text: `["*"]`}],
+			},
+			CodingTool{
+				name:     "cursor", title: "Cursor", programs: ["cursor", "cursor-agent"], registration: Registration.JsonFile,
+				settings: os.join(home, ".cursor", "mcp.json"),
+				path:     ["mcpServers", serverName], urlKey: "url",
+				entry:    [JsonEntry{key: "url", text: quotedUrl}],
+			},
+			CodingTool{
+				name:     "gemini", title: "Gemini CLI", programs: ["gemini"], registration: Registration.JsonFile,
+				settings: os.join(geminiHome != "" ?? (geminiHome, home), ".gemini", "settings.json"),
+				path:     ["mcpServers", serverName], urlKey: "httpUrl",
+				entry:    [JsonEntry{key: "httpUrl", text: quotedUrl}],
+			},
+			CodingTool{
+				name:     "opencode", title: "opencode", programs: ["opencode"], registration: Registration.JsonFile,
+				settings: opencode,
+				path:     ["mcp", serverName], urlKey: "url",
+				entry:    [JsonEntry{key: "type", text: `"remote"`}, JsonEntry{key: "url", text: quotedUrl}, JsonEntry{key: "enabled", text: "true"}],
+			},
+			CodingTool{
+				name:     "devin", title: "Devin Desktop (Windsurf)", programs: ["devin", "windsurf"], registration: Registration.JsonFile,
+				settings: os.join(devin, "mcp_config.json"),
+				path:     ["mcpServers", serverName], urlKey: "url",
+				entry:    [JsonEntry{key: "url", text: quotedUrl}],
+			},
+			CodingTool{
+				name:     "zed", title: "Zed (agent panel)", programs: ["zed", "zeditor"], registration: Registration.JsonFile,
+				settings: zed,
+				path:     ["context_servers", serverName], urlKey: "url",
+				entry:    [JsonEntry{key: "url", text: quotedUrl}],
+			},
+		]
+		for let (_, tool) in tools {
+			tool.folder = os.dir(tool.settings) when tool.folder == ""
+		}
+		return tools
+	}
+
+	// Reports whether the tool is installed: one of its programs is on PATH, or
+	// its folder exists.
+	def isInstalled(tool CodingTool) bool {
+		return programPath(tool.programs) != "" || isDir(tool.folder)
+	}
+
+	// Returns the URL the tool has for the server, or none if the server isn't
+	// in its settings. An entry without a URL gives "".
+	//
+	// Returns an error if the settings file can't be read or parsed.
+	def registeredUrl(tool CodingTool) !?string {
+		return none unless try os.exists(tool.settings)
+		let src = try os.readFile(tool.settings)
+		if tool.registration == Registration.Codex {
+			let doc = new TOMLTable()
+			try new TOML().decode(src, doc)
+			let servers = doc.table(tool.path[0])
+			return none when servers is none
+			let entry = servers.table(tool.path[1])
+			return none when entry is none
+			return entry.string(tool.urlKey)
+		}
+		return none when (try lookupMember(src, tool.path)) is none
+		let url = try stringAt(src, tool.path + [tool.urlKey])
+		return url is none ?? ("", url)
+	}
+
+	// Adds the server at `url` to the tool's user-level settings, replacing any
+	// entry with the same name.
+	//
+	// Returns an error if the tool's command fails or its settings can't be
+	// written.
+	def register(tool CodingTool, url string) !none {
+		match tool.registration {
+			case Registration.Claude:
+				let program = try programOf(tool)
+				let current = try registeredUrl(tool)
+				return none when current is string && current == url
+				// `claude mcp add` refuses a name that's already taken.
+				try runTool(program, ["mcp", "remove", "--scope", "user", serverName]) unless current is none
+				return runTool(program, ["mcp", "add", "--transport", "http", "--scope", "user", serverName, url])
+			case Registration.Codex:
+				// `codex mcp add` overwrites an entry with the same name.
+				return runTool(try programOf(tool), ["mcp", "add", serverName, "--url", url])
+			default:
+				let src = (try os.exists(tool.settings)) ?? (try os.readFile(tool.settings), byte[])
+				let out = setMember(src, tool.path, tool.entry) onerror (err error) {
+					fail "{tool.settings}: {err.message}"
+				}
+				try os.mkdir(os.dir(tool.settings), parents = true)
+				return os.replaceFile(tool.settings, out, 0o600)
+		}
+	}
+
+	// Removes the server from the tool's user-level settings.
+	//
+	// Returns an error if the tool's command fails or its settings can't be
+	// written.
+	def unregister(tool CodingTool) !none {
+		return none when (try registeredUrl(tool)) is none
+		match tool.registration {
+			case Registration.Claude:
+				return runTool(try programOf(tool), ["mcp", "remove", "--scope", "user", serverName])
+			case Registration.Codex:
+				return runTool(try programOf(tool), ["mcp", "remove", serverName])
+			default:
+				let src = try os.readFile(tool.settings)
+				let out = removeMember(src, tool.path) onerror (err error) {
+					fail "{tool.settings}: {err.message}"
+				}
+				return os.replaceFile(tool.settings, out, 0o600)
+		}
+	}
+
+	// Returns the full path of the tool's executable.
+	//
+	// Returns an error if none of its programs is on PATH.
+	def programOf(tool CodingTool) !string {
+		let found = programPath(tool.programs)
+		fail "{tool.title}: {tool.programs.join(" or ")} is not on the search path" when found == ""
+		return found
+	}
+
+	// Runs a program with arguments.
+	//
+	// Returns an error if it can't start or exits non-zero; the error includes
+	// its output.
+	def runTool(program string, arguments string[]) !none {
+		let words = [shellQuoted(program)]
+		for let (_, argument) in arguments {
+			words.push(shellQuoted(argument))
+		}
+		let line = words.join(" ")
+		// Put the program's own folder first on PATH, so a Node-based tool (codex)
+		// finds its `node` even when we were started with a shorter PATH.
+		line = "PATH=" + shellQuoted(os.dir(program)) + ":\"$PATH\" " + line unless __os__ == "windows"
+		let ran = try os.run(line)
+		fail "{os.base(program)} {arguments.join(" ")}: exit {ran.code}: {ran.output.trim(" \t\r\n")}" when ran.code != 0
+		return none
+	}
+
+	// Quotes a word for the system shell: single quotes on Unix, double quotes
+	// for `cmd.exe`.
+	def shellQuoted(word string) string {
+		return "\"" + word.replace("\"", "\\\"") + "\"" when __os__ == "windows"
+		return "'" + word.replace("'", `'\''`) + "'"
+	}
+
+	// Returns the full path of the first program found on PATH, or "" if none
+	// is.
+	def programPath(programs string[]) string {
+		let separator = __os__ == "windows" ?? (";", ":")
+		let suffixes = __os__ == "windows" ?? ([".exe", ".cmd", ".bat", ""], [""])
+		for let (_, program) in programs {
+			for let (_, dir) in searchPath.split(separator, -1) {
+				continue when dir == ""
+				for let (_, suffix) in suffixes {
+					let candidate = os.join(dir, program + suffix)
+					return candidate when isFile(candidate)
+				}
+			}
+		}
+		return ""
+	}
+
+	// Reports whether `path` is a folder.
+	def isDir(path string) bool {
+		let info = os.stat(path) onerror (err error) {
+			return false
+		}
+		return info.isDir
+	}
+
+	// Reports whether `path` is a file (not a folder).
+	def isFile(path string) bool {
+		let info = os.stat(path) onerror (err error) {
+			return false
+		}
+		return !info.isDir
+	}
+}

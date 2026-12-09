@@ -1,0 +1,122 @@
+partial module agentvoice {
+	use (
+		std.os
+		std.testing
+	)
+
+	check "Blend" {
+		@test()
+		def TestPools() {
+			assert poolOf(Accent.American, Gender.Female).len() == 11
+			assert poolOf(Accent.American, Gender.Male).len() == 8
+			assert poolOf(Accent.British, Gender.Female).len() == 4
+			assert poolOf(Accent.British, Gender.Male).len() == 4
+			assert !("am_santa" in poolOf(Accent.American, Gender.Male))
+			assert prefixOf(Accent.British, Gender.Male) == "bm"
+		}
+
+		@test()
+		def TestDrawBlend() {
+			for let round = 0; round < 200; round++ {
+				let recipe = drawBlend(Accent.British, Gender.Female)
+				let pool = poolOf(Accent.British, Gender.Female)
+				assert recipe.ingredients.len() >= 2 && recipe.ingredients.len() <= 3
+				let sum = 0.0
+				let seen string[]
+				for let (i, part) in recipe.ingredients {
+					assert part.voice in pool
+					assert !(part.voice in seen)
+					seen.push(part.voice)
+					assert part.weight > 0.0
+					assert i == 0 || recipe.ingredients[i - 1].weight >= part.weight
+					sum += part.weight
+				}
+				assert (sum - 1.0).abs() < 1e-9
+			}
+		}
+
+		@test()
+		def TestDistance() {
+			let a = Recipe{accent: Accent.American, gender: Gender.Female, ingredients: [Ingredient{voice: "af_bella", weight: 0.6}, Ingredient{voice: "af_sky", weight: 0.4}]}
+			let b = Recipe{accent: Accent.American, gender: Gender.Female, ingredients: [Ingredient{voice: "af_bella", weight: 0.5}, Ingredient{voice: "af_nova", weight: 0.5}]}
+			let c = Recipe{accent: Accent.American, gender: Gender.Female, ingredients: [Ingredient{voice: "af_kore", weight: 1.0}]}
+			let d = Recipe{accent: Accent.British, gender: Gender.Female, ingredients: [Ingredient{voice: "bf_emma", weight: 1.0}]}
+			assert distance(a, a) == 0.0
+			assert (distance(a, b) - 1.0).abs() < 1e-9
+			assert (distance(b, a) - 1.0).abs() < 1e-9
+			assert (distance(a, c) - 2.0).abs() < 1e-9
+			assert distance(c, d) == 2.0
+			assert nearest(a, [b, c, d]) == distance(a, b)
+			assert nearest(a, []) == 2.0
+		}
+
+		@test()
+		def TestDrawRecipeKeepsApart() {
+			let others Recipe[]
+			for let round = 0; round < 6; round++ {
+				let recipe = drawRecipe(Gender.Male, others)
+				assert nearest(recipe, others) >= minDistance
+				others.push(recipe)
+			}
+		}
+
+		@test()
+		def TestDescribe() {
+			let recipe = Recipe{accent: Accent.American, gender: Gender.Female, ingredients: [Ingredient{voice: "af_bella", weight: 0.625}, Ingredient{voice: "af_sky", weight: 0.375}]}
+			assert describe(recipe) == "American female: 63% af_bella, 38% af_sky"
+		}
+
+		@test()
+		def TestMixStyles() {
+			let a float32[]
+			let b float32[]
+			let c float32[]
+			a.len(2 * styleWidth + 3)
+			b.len(2 * styleWidth)
+			c.len(3 * styleWidth)
+			for let i = 0; i < a.len(); i++ {
+				a[i] = float32(i)
+			}
+			for let i = 0; i < b.len(); i++ {
+				b[i] = float32(1000 - i)
+			}
+			for let i = 0; i < c.len(); i++ {
+				c[i] = float32(i % 7)
+			}
+			let weights = float32[0.5, 0.25, 0.25]
+			let mixed = mixStyles([a, b, c], weights)
+			assert mixed.len() == 2 * styleWidth
+			for let i = 0; i < mixed.len(); i++ {
+				let want = a[i] * weights[0] + b[i] * weights[1] + c[i] * weights[2]
+				assert (mixed[i] - want).abs() < 1e-3
+			}
+			assert mixStyles([], []).len() == 0
+		}
+
+		@test()
+		def TestStyleFileRoundTrip() !none {
+			let table float32[]
+			table.len(styleWidth)
+			for let i = 0; i < table.len(); i++ {
+				table[i] = float32(i) * float32(-0.37) + float32(1.5)
+			}
+			let made = try os.tempFile("agentvoice-style-")
+			let path = made.path()
+			try made.close()
+			defer def () {
+				os.remove(path) onerror recover none
+			}()
+			try writeStyle(path, table)
+			assert (try os.stat(path)).size == int64(4 * styleWidth)
+			let back = try readStyle(path)
+			assert back.len() == table.len()
+			for let i = 0; i < table.len(); i++ {
+				assert back[i] == table[i]
+			}
+			try os.writeFile(path, byte[1, 2, 3])
+			let failed = readStyle(path)
+			assert failed is error
+			return none
+		}
+	}
+}

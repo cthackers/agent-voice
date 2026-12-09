@@ -1,0 +1,127 @@
+partial module agentvoice {
+	use (
+		std.os
+		std.testing
+	)
+
+	check "Coding tools" {
+		// A JSON-file tool with its settings at `path`.
+		def jsonTool(path string) CodingTool {
+			return CodingTool{
+				name:     "test", title: "Test", registration: Registration.JsonFile,
+				settings: path, folder: os.dir(path), path: ["mcpServers", serverName], urlKey: "url",
+				entry:    [JsonEntry{key: "type", text: `"http"`}, JsonEntry{key: "url", text: quoted("http://127.0.0.1:1/mcp")}],
+			}
+		}
+
+		// Creates a new empty folder next to the file that reserves its name.
+		def tempFolder(prefix string) !string {
+			let reserved = try os.tempFile(prefix)
+			let path = reserved.path()
+			try reserved.close()
+			try os.mkdir(path + ".d")
+			return path + ".d"
+		}
+
+		// Removes the folder made by `tempFolder` and the file next to it.
+		def dropTempFolder(folder string) {
+			os.remove(folder, recursive = true) onerror recover none
+			os.remove(folder.trimSuffix(".d")) onerror recover none
+		}
+
+		// Formats an optional string, `<none>` for none.
+		def shown(found ?string) string {
+			return "<none>" when found is none
+			return found
+		}
+
+		@test()
+		def TestToolTable() !none {
+			let tools = try codingTools("http://127.0.0.1:47110/mcp")
+			let names string[]
+			for let (_, tool) in tools {
+				names.push(tool.name)
+				assert tool.folder != ""
+				assert tool.path.len() == 2 && tool.path[1] == serverName
+				assert tool.registration != Registration.JsonFile || tool.entry.len() > 0
+			}
+			assert names.join(",") == "claude,codex,copilot,cursor,gemini,opencode,devin,zed"
+			return none
+		}
+
+		@test()
+		def TestRegisterJsonFile() !none {
+			let folder = try tempFolder("agentvoice-clients-")
+			defer def () {
+				dropTempFolder(folder)
+			}()
+			let path = os.join(folder, "nested", "settings.json")
+			let tool = jsonTool(path)
+			assert (try registeredUrl(tool)) is none
+			try unregister(tool)
+			assert !(try os.exists(path))
+			try register(tool, "http://127.0.0.1:1/mcp")
+			assert shown(try registeredUrl(tool)) == "http://127.0.0.1:1/mcp"
+			try unregister(tool)
+			assert (try registeredUrl(tool)) is none
+			assert string(try os.readFile(path)) == "{\n  \"mcpServers\": {\n  }\n}\n"
+
+			let kept = "// mine\n{\n  \"theme\": \"dark\", // keep\n}\n"
+			try os.writeFile(path, kept.bytes())
+			try register(tool, "http://127.0.0.1:1/mcp")
+			try unregister(tool)
+			assert string(try os.readFile(path)) == "// mine\n{\n  \"theme\": \"dark\", // keep\n  \"mcpServers\": {\n  },\n}\n"
+
+			try os.writeFile(path, `{ broken`.bytes())
+			let failed = register(tool, "http://127.0.0.1:1/mcp")
+			assert failed is error
+			assert string(try os.readFile(path)) == `{ broken`
+			return none
+		}
+
+		@test()
+		def TestCodexUrl() !none {
+			let folder = try tempFolder("agentvoice-codex-")
+			defer def () {
+				dropTempFolder(folder)
+			}()
+			let path = os.join(folder, "config.toml")
+			let tool = CodingTool{
+				name:     "codex", title: "Codex", registration: Registration.Codex,
+				settings: path, folder: folder, path: ["mcp_servers", serverName], urlKey: "url",
+			}
+			assert (try registeredUrl(tool)) is none
+			try os.writeFile(path, "model = \"x\"\n\n[mcp_servers.other]\ncommand = \"y\"\n".bytes())
+			assert (try registeredUrl(tool)) is none
+			try os.writeFile(path, "[mcp_servers.agent-voice]\nurl = \"http://127.0.0.1:2/mcp\"\n".bytes())
+			assert shown(try registeredUrl(tool)) == "http://127.0.0.1:2/mcp"
+			return none
+		}
+
+		@test()
+		def TestProgramPath() {
+			assert searchPath != ""
+			assert programPath(["sh"]) != ""
+			assert programPath(["agentvoice-no-such-program"]) == ""
+		}
+
+		@test()
+		def TestRunTool() {
+			let sh = programPath(["sh"])
+			assert runTool(sh, ["-c", "exit 0"]) is none
+			let failed = runTool(sh, ["-c", "echo nope; exit 3"])
+			let message = ""
+			message = failed.message when failed is error
+			assert message.contains("exit 3") && message.contains("nope")
+			// The program's folder comes first on PATH.
+			assert runTool(sh, ["-c", "test \"$\{PATH%%:*\}\" = " + shellQuoted(os.dir(sh))]) is none
+		}
+
+		@test()
+		def TestShellQuoting() !none {
+			let ran = try os.run("printf '%s|' " + shellQuoted("it's") + " " + shellQuoted("a b") + " " + shellQuoted("$HOME"))
+			assert ran.output == "it's|a b|$HOME|"
+			return none
+		}
+	}
+}

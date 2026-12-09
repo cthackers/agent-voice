@@ -1,0 +1,93 @@
+partial module agentvoice {
+	use std.testing
+
+	check "JSON settings edits" {
+		// The entry the tests write.
+		def entry() JsonEntry[] {
+			return [JsonEntry{key: "type", text: `"http"`}, JsonEntry{key: "url", text: `"http://127.0.0.1:47110/mcp"`}]
+		}
+
+		// Formats an optional string, `<none>` for none.
+		def shown(found ?string) string {
+			return "<none>" when found is none
+			return found
+		}
+
+		// Runs `setMember` on `src`, checks the entry is there, and checks that
+		// setting it again changes nothing.
+		def set(src string) !string {
+			let path = ["mcpServers", "agent-voice"]
+			let out = try setMember(src.bytes(), path, entry())
+			assert shown(try stringAt(out, ["mcpServers", "agent-voice", "url"])) == "http://127.0.0.1:47110/mcp"
+			let again = try setMember(out, path, entry())
+			assert string(again) == string(out)
+			return string(out)
+		}
+
+		def remove(src string) !string {
+			let out = try removeMember(src.bytes(), ["mcpServers", "agent-voice"])
+			assert (try lookupMember(out, ["mcpServers", "agent-voice"])) is none
+			return string(out)
+		}
+
+		@test()
+		def TestSetMember() !none {
+			let full = "{\n  \"mcpServers\": {\n    \"agent-voice\": {\n      \"type\": \"http\",\n      \"url\": \"http://127.0.0.1:47110/mcp\"\n    }\n  }\n}\n"
+			assert (try set("")) == full
+			assert (try set("{}\n")) == full
+			assert (try set("{\n\t\"theme\": \"dark\",\n\t\"font\": 12\n}\n")) == "{\n\t\"theme\": \"dark\",\n\t\"font\": 12,\n\t\"mcpServers\": {\n\t\t\"agent-voice\": {\n\t\t\t\"type\": \"http\",\n\t\t\t\"url\": \"http://127.0.0.1:47110/mcp\"\n\t\t}\n\t}\n}\n"
+			assert (try set("{\n  \"mcpServers\": {\n    \"other\": {\n      \"command\": \"x\"\n    }\n  }\n}\n")) == "{\n  \"mcpServers\": {\n    \"other\": {\n      \"command\": \"x\"\n    },\n    \"agent-voice\": {\n      \"type\": \"http\",\n      \"url\": \"http://127.0.0.1:47110/mcp\"\n    }\n  }\n}\n"
+			assert (try set("{\n  \"mcpServers\": {\n    \"agent-voice\": { \"url\": \"old\" },\n    \"other\": {}\n  }\n}\n")) == "{\n  \"mcpServers\": {\n    \"agent-voice\": {\n      \"type\": \"http\",\n      \"url\": \"http://127.0.0.1:47110/mcp\"\n    },\n    \"other\": {}\n  }\n}\n"
+			assert (try set("// settings\n{\n  \"theme\": {\n    \"dark\": \"One\", // keep\n  },\n  /* block */\n}\n")) == "// settings\n{\n  \"theme\": {\n    \"dark\": \"One\", // keep\n  },\n  \"mcpServers\": {\n    \"agent-voice\": {\n      \"type\": \"http\",\n      \"url\": \"http://127.0.0.1:47110/mcp\"\n    }\n  },\n  /* block */\n}\n"
+			assert (try set("{\n  \"a\": 1 // one\n}\n")) == "{\n  \"a\": 1, // one\n  \"mcpServers\": {\n    \"agent-voice\": {\n      \"type\": \"http\",\n      \"url\": \"http://127.0.0.1:47110/mcp\"\n    }\n  }\n}\n"
+			assert (try set(`{"mcpServers": {"other": {"command": "x"}}}`)) == `{"mcpServers": {"other": {"command": "x"}, "agent-voice": {"type": "http", "url": "http://127.0.0.1:47110/mcp"}}}`
+			assert (try set("{\n  \"mcpServers\": {\n    // none yet\n  }\n}\n")) == "{\n  \"mcpServers\": {\n    \"agent-voice\": {\n      \"type\": \"http\",\n      \"url\": \"http://127.0.0.1:47110/mcp\"\n    }\n    // none yet\n  }\n}\n"
+			assert (try set("{\r\n  \"a\": 1\r\n}\r\n")) == "{\r\n  \"a\": 1,\r\n  \"mcpServers\": {\r\n    \"agent-voice\": {\r\n      \"type\": \"http\",\r\n      \"url\": \"http://127.0.0.1:47110/mcp\"\r\n    }\r\n  }\r\n}\r\n"
+			assert (try set("{\n  \"a\": \"} // not a comment \\\" {\"\n}\n")) == "{\n  \"a\": \"} // not a comment \\\" {\",\n  \"mcpServers\": {\n    \"agent-voice\": {\n      \"type\": \"http\",\n      \"url\": \"http://127.0.0.1:47110/mcp\"\n    }\n  }\n}\n"
+			return none
+		}
+
+		@test()
+		def TestSetMemberRejects() {
+			let cases = [
+				(`[1, 2]`, "not an object"),
+				(`{"mcpServers": 3}`, `"mcpServers" is not an object`),
+				("{\n  \"a\": 1\n", "line 3: object is not closed"),
+				("{ /* \n}", "comment is not closed"),
+				("{\n\"a\": \"x\n}", "line 2: string is not closed"),
+				(`{} {}`, "unexpected text"),
+				(`{"a" 1}`, "':' is expected"),
+			]
+			for let (_, test) in cases {
+				let out = setMember(test.0.bytes(), ["mcpServers", "agent-voice"], entry())
+				let message = ""
+				message = out.message when out is error
+				assert message.contains(test.1)
+			}
+		}
+
+		@test()
+		def TestRemoveMember() !none {
+			assert (try remove("{\n  \"mcpServers\": {\n    \"other\": {\n      \"command\": \"x\"\n    },\n    \"agent-voice\": {\n      \"url\": \"u\"\n    }\n  }\n}\n")) == "{\n  \"mcpServers\": {\n    \"other\": {\n      \"command\": \"x\"\n    }\n  }\n}\n"
+			assert (try remove("{\n  \"mcpServers\": {\n    \"agent-voice\": {\"url\": \"u\"},\n    \"other\": {}\n  }\n}\n")) == "{\n  \"mcpServers\": {\n    \"other\": {}\n  }\n}\n"
+			assert (try remove("{\n  \"mcpServers\": {\n    \"other\": {}, // keep\n    \"agent-voice\": {\"url\": \"u\"}, // gone\n  }\n}\n")) == "{\n  \"mcpServers\": {\n    \"other\": {}, // keep\n  }\n}\n"
+			assert (try remove("{\n  \"mcpServers\": {\n    \"other\": {} /* c */,\n    \"agent-voice\": {\"url\": \"u\"}\n  }\n}\n")) == "{\n  \"mcpServers\": {\n    \"other\": {} /* c */\n  }\n}\n"
+			assert (try remove(`{"mcpServers": {"other": 1, "agent-voice": {"url": "u"}}}`)) == `{"mcpServers": {"other": 1}}`
+			assert (try remove(`{"mcpServers": {"agent-voice": {"url": "u"}, "other": 1}}`)) == `{"mcpServers": {"other": 1}}`
+			assert (try remove("{\"theme\": 1}")) == "{\"theme\": 1}"
+			assert (try remove("")) == ""
+			return none
+		}
+
+		@test()
+		def TestLookup() !none {
+			let src = "{\n  // servers\n  \"a\": {\"b\": [1, true, null, \"x\",], \"b\": \"last wins\"},\n}".bytes()
+			assert shown(try stringAt(src, ["a", "b"])) == "last wins"
+			assert (try lookupMember(src, ["a", "c"])) is none
+			assert (try lookupMember(src, ["a", "b", "c"])) is none
+			assert (try stringAt(src, ["a"])) is none
+			assert (try lookupMember("  \n".bytes(), ["a"])) is none
+			return none
+		}
+	}
+}

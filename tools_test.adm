@@ -1,0 +1,17 @@
+partial module agentvoice {
+	use std.testing
+
+	check "Tools" {
+		@test()
+		def TestLoopbackHost() {
+			assert loopbackHost("127.0.0.1:47110", 47110)
+			assert loopbackHost("localhost:47110", 47110)
+			assert loopbackHost("LocalHost:47110", 47110)
+			assert !loopbackHost("127.0.0.1:47111", 47110)
+			assert !loopbackHost("127.0.0.1", 47110)
+			assert !loopbackHost("attacker.example:47110", 47110)
+			assert !loopbackHost("localhost.attacker.example:47110", 47110)
+			assert !loopbackHost("", 47110)
+		}
+	}
+}
