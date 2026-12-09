@@ -102,24 +102,38 @@ The server's MCP instructions tell agents when to speak. There are two tools:
 
 The voices are English, with American and British accents.
 
-### Make agents speak reliably
+### Recommended agent instructions
 
 The server's instructions are only a suggestion, and agents do forget them, especially in long
 sessions or after their context is compacted. A rule in your own instructions file works better,
 since agents give it more weight. For Claude Code, add this to `~/.claude/CLAUDE.md` (other tools
 have their own equivalent, such as `AGENTS.md` for Codex):
 
-```markdown
-## Agent Voice
+````markdown
+## Name, title and voice
 
-After picking your name, call `introduce` (agent-voice MCP) with it once. Then call `speak` with
-your name at the end of every turn in which you finished a task or need me: a question, a
-decision, a permission, or a blocker. One or two spoken sentences, no code or paths. This applies
-after a context compaction too.
-```
+At the start of every session, before anything else:
 
-If your agents don't pick a name by themselves, add a line such as "Pick a common English first
-name for yourself at the start of each session."
+1. Pick a common English first name for yourself (Kate, Tom, Sarah). If you can see other agents
+   running on this machine, pick one they don't use: the same name means the same voice.
+2. Call `introduce` (agent-voice MCP) with your name and its gender.
+3. Set the terminal window title to `<Name> — <task>`, or `<Name> — idle` while you have nothing
+   to do, and update it whenever your task changes. Your shell tool has no terminal of its own,
+   so write the title to the terminal of the parent `claude` process:
+
+   ```bash
+   p=$$; while t=$(ps -o tty= -p $p | tr -d ' '); [ "$t" = "?" ] || [ "$t" = "??" ]; do p=$(ps -o ppid= -p $p | tr -d ' '); done
+   printf '\033]0;%s\007' "<Name> — <task>" > /dev/$t
+   ```
+
+Call `speak` with your name at the end of every turn in which you finished a task or need me: a
+question, a decision, a permission, or a blocker. One or two spoken sentences, no code or paths.
+This applies after a context compaction too.
+````
+
+The name in the window title tells you which terminal a voice belongs to. The title command is
+for Claude Code on Linux (and should work on macOS, untested); for other tools, adjust step 3 or
+leave it out.
 
 ## Development
 
