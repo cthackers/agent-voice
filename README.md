@@ -120,10 +120,20 @@ At the start of every session, before anything else:
 
 1. Pick a common English first name for yourself (Kate, Tom, Sarah). If you can see other agents
    running on this machine, pick one they don't use: the same name means the same voice.
+   Find the other running sessions with `ListAgents` (local Claude sessions on this machine). If there
+   are any, send each one a short hello with `SendMessage` that says you have just joined and asks for
+   its name, and wait for their replies.
+   Then send each peer a second message that introduces you by that name. Use the name when messaging peer
+   sessions and when reporting to the owner; never say "this session" or a session id.   
 2. Call `introduce` (agent-voice MCP) with your name and its gender.
 3. Set the terminal window title to `<Name> — <task>`, or `<Name> — idle` while you have nothing
-   to do, and update it whenever your task changes. Your shell tool has no terminal of its own,
-   so write the title to the terminal of the parent `claude` process:
+   to do, and update it whenever your task changes.
+   Keep the title in sync with the name you use. After a context compaction, or whenever you're
+   unsure, set the title again with your current name and task: the title is not carried in your
+   context, so a stale one (another name, an old task) stays on screen until you rewrite it. If you
+   ever change your name, set the title in the same step and tell your peers the new name.
+   When a new session says hello to you, reply with your name and welcome it.
+   Your shell tool has no terminal of its own, so write the title to the terminal of the parent `claude` process:
 
    ```bash
    p=$$; while t=$(ps -o tty= -p $p | tr -d ' '); [ "$t" = "?" ] || [ "$t" = "??" ]; do p=$(ps -o ppid= -p $p | tr -d ' '); done
