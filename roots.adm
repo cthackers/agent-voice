@@ -1,0 +1,40 @@
+// Trusted roots for the model download on systems std cannot read roots from.
+//
+// std.crypto.x509 reads the system roots only from Unix bundle files, so on
+// Windows every https request without its own roots fails with "x509: no
+// system root certificates found". Until std reads the Windows store, the
+// download falls back to Mozilla's bundle as curl publishes it
+// (https://curl.se/ca/cacert.pem, dated in its header). Remove this file and
+// certs/ once the adm toolchain the app is built with reads the Windows store.
+partial module agentvoice {
+	use (
+		std.net.http
+		std.net.tls
+		std.crypto.x509::(CertPool, systemCertPool)
+	)
+
+	// The bundle's text, from certs/cacert.pem.
+	@embed("certs/cacert.pem")
+	const bundledRootsPEM byte[]
+
+	// bundledRoots parses the embedded Mozilla bundle.
+	def bundledRoots() CertPool {
+		let pool = new CertPool()
+		pool.appendCertsFromPEM(string(bundledRootsPEM))
+		return pool
+	}
+
+	// downloadClient is the client the model files come over: the system roots
+	// where std finds them, the bundled roots where it doesn't. Keeps the
+	// environment proxy, as the shared transport does.
+	def downloadClient() http.Client {
+		let client = new http.Client()
+		let system = systemCertPool()
+		return client unless system is error
+		let transport = new http.Transport()
+		transport.proxy = http.proxyFromEnvironment()
+		transport.tls = tls.Config{rootCAs: bundledRoots()}
+		client.transport = transport
+		return client
+	}
+}

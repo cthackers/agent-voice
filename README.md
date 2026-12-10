@@ -38,6 +38,8 @@ to install.
   the package is `libayatana-appindicator-gtk3`; on Debian and Ubuntu, `libayatana-appindicator3-1`.
   Without a tray the app still works; start it with `--settings` so its window shows up.
 - About 330 MB of disk space for the model.
+- For the prebuilt Linux binary: glibc 2.34 or newer (Ubuntu 22.04, Linux Mint 21, Debian 12,
+  Fedora 35 and later).
 
 It's developed and tested on Linux (Fedora, KDE Plasma on Wayland). It also builds for Windows,
 which hasn't been tested much yet. It doesn't build for macOS yet, because ADM's UI library can't

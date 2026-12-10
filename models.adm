@@ -101,7 +101,7 @@ partial module agentvoice {
 		}
 		progress(present, total)
 		return none when missing.len() == 0
-		let client = new http.Client()
+		let client = downloadClient()
 		for let (_, file) in missing {
 			try fetchFile(client, folder, file, present, total, progress)
 			present += file.size

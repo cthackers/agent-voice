@@ -1,0 +1,38 @@
+partial module agentvoice {
+	use (
+		std.testing
+		std.crypto.x509::(systemCertPool)
+	)
+
+	check "Roots" {
+		// Every certificate of the bundle parses, and it anchors the chains
+		// huggingface.co and its download CDN present (Amazon Root CA 1, which
+		// also comes cross-signed by Starfield Services Root G2).
+		@test()
+		def TestBundledRoots() {
+			let pem = string(bundledRootsPEM)
+			let pool = bundledRoots()
+			assert pool.len() == pem.count("-----BEGIN CERTIFICATE-----")
+			assert pool.len() > 100
+			let names string[]
+			for let (_, cert) in pool.certs {
+				names.push(cert.subject.commonName)
+			}
+			assert "Amazon Root CA 1" in names
+			assert "Starfield Services Root Certificate Authority - G2" in names
+		}
+
+		// The client keeps the shared transport where the system has roots,
+		// and brings its own, with the bundle, where it has none.
+		@test()
+		def TestDownloadClient() {
+			let client = downloadClient()
+			let system = systemCertPool()
+			if system is error {
+				assert !(client.transport is none)
+			} else {
+				assert client.transport is none
+			}
+		}
+	}
+}
