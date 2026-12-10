@@ -130,9 +130,17 @@ At the start of every session, before anything else:
    printf '\033]0;%s\007' "<Name> — <task>" > /dev/$t
    ```
 
-Call `speak` with your name at the end of every turn in which you finished a task or need me: a
-question, a decision, a permission, or a blocker. One or two spoken sentences, no code or paths.
-This applies after a context compaction too.
+After picking your name, call `introduce` (agent-voice MCP) with it once, then right away call
+`speak` to say hello to the owner and introduce yourself by that name in one short sentence ("Hello,
+I'm Kate."). Also open your first written reply with the same hello. Then call `speak` with
+your name at the end of every turn in which you finished a task or need the owner: a question, a
+decision, a permission, or a blocker. One or two spoken sentences, no code or paths. This applies
+after a context compaction too.
+
+During long tasks, also `speak` a short progress update every now and then: roughly every ten
+minutes of work, or when you move to a new stage (finished investigating and starting the change,
+build done and tests running, a test failed and you're looking into it). Say what you're doing now
+and how it is going. Don't speak on every tool call.
 ````
 
 The name in the window title tells you which terminal a voice belongs to. The title command is
